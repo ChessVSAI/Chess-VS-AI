@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Real Chess vs AI</title>
+<style>
+  body { background:#111; color:white; text-align:center; font-family:Arial; }
+  #board {
+    display:grid;
+    grid-template-columns:repeat(8,45px);
+    grid-template-rows:repeat(8,45px);
+    width:360px;
+    margin:10px auto;
+    border:3px solid white;
+    position:relative;
+  }
+  .sq {
+    width:45px; height:45px;
+    display:flex; align-items:center; justify-content:center;
+    font-size:26px; cursor:pointer;
+    transition: background 0.2s;
+  }
+  .w{background:#f0d9b5}
+  .b{background:#b58863}
+  .sel{outline:3px solid yellow}
+  .move{background:#99ff99 !important}
+  .check{background:red !important}
+  .lastMove{outline:2px solid cyan}
+
+  /* Promotion modal */
+  #promotionModal {
+    position:absolute;
+    display:none;
+    background:#222;
+    border:2px solid white;
+    padding:10px;
+    z-index:100;
+    text-align:center;
+  }
+  #promotionModal button {
+    font-size:20px;
+    margin:5px;
+    cursor:pointer;
+    width:45px;
+    height:45px;
+  }
+</style>
+</head>
+<body>
+
+<h2>Chess vs AI</h2>
+<div id="board"></div>
+<div id="promotionModal"></div>
+<p id="status"></p>
+
+<script>
+const boardEl = document.getElementById("board");
+const statusEl = document.getElementById("status");
+const promoModal = document.getElementById("promotionModal");
+
+const icons={
+ "P":"♙","R":"♖","N":"♘","B":"♗","Q":"♕","K":"♔",
+ "p":"♟","r":"♜","n":"♞","b":"♝","q":"♛","k":"♚"
+};
+
+let board=[
+["r","n","b","q","k","b","n","r"],
+["p","p","p","p","p","p","p","p"],
+[".",".",".",".",".",".",".","."],
+[".",".",".",".",".",".",".","."],
+[".",".",".",".",".",".",".","."],
+[".",".",".",".",".",".",".","."],
+["P","P","P","P","P","P","P","P"],
+["R","N","B","Q","K","B","N","R"]
+];
+
+let turn="white";
+let selected=null;
+let legalMoves=[];
+let gameOver=false;
+let lastMove=null;
+let pendingPromotion = null; // [r,c]
+
+// ----- UTILS -----
+function inside(r,c){return r>=0&&r<8&&c>=0&&c<8}
+function isEnemy(p,white){if(p==".")return false;return white ? p===p.toLowerCase() : p===p.toUpperCase();}
+function isOwn(p,white){if(p==".")return false;return white ? p===p.toUpperCase() : p===p.toLowerCase();}
+
+// ----- MOVE GENERATION -----
+function getMoves(r,c,checkSafety=true){
+ const p=board[r][c];
+ if(p==".")return [];
+ const white = p===p.toUpperCase();
+ let m=[];
+ const dirs={ N:[[2,1],[1,2],[-1,2],[-2,1],[-2,-1],[-1,-2],[1,-2],[2,-1]],
+               B:[[1,1],[1,-1],[-1,1],[-1,-1]],
+               R:[[1,0],[-1,0],[0,1],[0,-1]],
+               Q:[[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]] };
+
+ if(p.toUpperCase()=="P"){
+  let dir = white?-1:1;
+  if(inside(r+dir,c)&&board[r+dir][c]==".") m.push([r+dir,c]);
+  if((white&&r==6)||(!white&&r==1)){
+    if(board[r+dir][c]=="."&&board[r+dir*2][c]==".") m.push([r+dir*2,c]);
+  }
+  for(let dc of [-1,1]){
+    if(inside(r+dir,c+dc)&&isEnemy(board[r+dir][c+dc],white)) m.push([r+dir,c+dc]);
+  }
+ }
+
+ if(p.toUpperCase()=="N"){
+  for(let d of dirs.N){
+    let nr=r+d[0],nc=c+d[1];
+    if(inside(nr,nc)&&!isOwn(board[nr][nc],white)) m.push([nr,nc]);
+  }
+ }
+
+ if("BRQ".includes(p.toUpperCase())){
+  for(let d of dirs[p.toUpperCase()]){
+    let nr=r+d[0],nc=c+d[1];
+    while(inside(nr,nc)){
+      if(board[nr][nc]==".") m.push([nr,nc]);
+      else{
+        if(isEnemy(board[nr][nc],white)) m.push([nr,nc]);
+        break;
+      }
+      nr+=d[0]; nc+=d[1];
+    }
+  }
+ }
+
+ if(p.toUpperCase()=="K"){
+  for(let dr=-1;dr<=1;dr++){
+    for(let dc=-1;dc<=1;dc++){
+      if(dr==0&&dc==0)continue;
+      let nr=r+dr,nc=c+dc;
+      if(inside(nr,nc)&&!isOwn(board[nr][nc],white)) m.push([nr,nc]);
+    }
+  }
+ }
+
+ if(!checkSafety) return m;
+ return m.filter(x=>!moveLeavesKingInCheck(r,c,x[0],x[1]));
+}
+
+// ----- CHECK LOGIC -----
+function findKing(white){
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   if(board[r][c]==(white?"K":"k")) return [r,c];
+  }
+ }
+}
+
+function isInCheck(white){
+ let [kr,kc]=findKing(white);
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   const p=board[r][c];
+   if(p!="."&&isEnemy(p,white)){
+    let moves=getMoves(r,c,false);
+    for(let m of moves){
+     if(m[0]==kr&&m[1]==kc) return true;
+    }
+   }
+  }
+ }
+ return false;
+}
+
+function moveLeavesKingInCheck(fr,fc,tr,tc){
+ let save=board[tr][tc];
+ let p=board[fr][fc];
+ board[tr][tc]=p; board[fr][fc]=".";
+ let bad=isInCheck(p===p.toUpperCase());
+ board[fr][fc]=p; board[tr][tc]=save;
+ return bad;
+}
+
+// ----- CHECKMATE -----
+function isCheckmate(white){
+ if(!isInCheck(white)) return false;
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   const p=board[r][c];
+   if(p!="."&&isOwn(p,white)){
+    if(getMoves(r,c).length>0) return false;
+   }
+  }
+ }
+ return true;
+}
+
+// ----- DRAW -----
+function onlyKingsLeft(){
+ let count=0;
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   if(board[r][c]!=".") count++;
+  }
+ }
+ return count===2;
+}
+
+// ----- DRAW BOARD -----
+function draw(){
+ boardEl.innerHTML="";
+ let [wkR,wkC]=findKing(true);
+ let [bkR,bkC]=findKing(false);
+
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   let d=document.createElement("div");
+   d.className="sq "+((r+c)%2==0?"w":"b");
+   d.dataset.r=r; d.dataset.c=c;
+
+   if(selected&&selected[0]==r&&selected[1]==c) d.classList.add("sel");
+
+   for(let m of legalMoves){
+    if(m[0]==r&&m[1]==c) d.classList.add("move");
+   }
+
+   if(lastMove && (
+     (lastMove.fr==r && lastMove.fc==c) ||
+     (lastMove.tr==r && lastMove.tc==c)
+   )) d.classList.add("lastMove");
+
+   if(isInCheck(true)&&r==wkR&&c==wkC) d.classList.add("check");
+   if(isInCheck(false)&&r==bkR&&c==bkC) d.classList.add("check");
+
+   if(board[r][c]!=".") d.textContent=icons[board[r][c]];
+   d.onclick=click;
+   boardEl.appendChild(d);
+  }
+ }
+}
+
+// ----- PLAYER CLICK -----
+function click(){
+ if(turn!="white"||gameOver||pendingPromotion) return;
+ const r=+this.dataset.r, c=+this.dataset.c;
+ const p=board[r][c];
+
+ if(selected){
+  for(let m of legalMoves){
+   if(m[0]==r && m[1]==c){
+     let movedPiece = board[selected[0]][selected[1]];
+     board[r][c] = movedPiece;
+     board[selected[0]][selected[1]] = ".";
+     lastMove = {fr:selected[0], fc:selected[1], tr:r, tc:c};
+
+     // ----- PROMOTION POPUP -----
+     if(movedPiece=="P" && r==0){
+       pendingPromotion = [r,c];
+       showPromotion(r,c);
+       selected=null; legalMoves=[];
+       draw();
+       return;
+     }
+     // ----- END PROMOTION -----
+
+     selected=null; legalMoves=[];
+
+     if(isCheckmate(false)){
+       statusEl.textContent="✅ YOU WIN BY CHECKMATE!";
+       gameOver=true;
+     }else if(onlyKingsLeft()){
+       statusEl.textContent="🤝 DRAW! ONLY KINGS LEFT";
+       gameOver=true;
+     }else{
+       turn="black";
+       setTimeout(aiMove,400);
+     }
+
+     draw();
+     return;
+   }
+  }
+  selected=null; legalMoves=[];
+ }
+
+ if(p!="."&&p===p.toUpperCase()){
+  selected=[r,c];
+  legalMoves=getMoves(r,c);
+ }
+
+ draw();
+}
+
+// ----- SHOW PROMOTION MODAL -----
+function showPromotion(r,c){
+ promoModal.innerHTML="";
+ const pieces = ["Q","R","B","N"];
+ pieces.forEach(p=>{
+   const btn = document.createElement("button");
+   btn.textContent = icons[p];
+   btn.onclick = ()=>{
+     board[r][c] = p;
+     pendingPromotion = null;
+     promoModal.style.display = "none";
+     turn="black";
+     draw();
+     setTimeout(aiMove,100);
+   };
+   promoModal.appendChild(btn);
+ });
+ promoModal.style.display="block";
+ const sq = boardEl.children[r*8+c];
+ const rect = sq.getBoundingClientRect();
+ promoModal.style.top = (sq.offsetTop) + "px";
+ promoModal.style.left = (sq.offsetLeft) + "px";
+}
+
+// ----- AI MOVE (tries checkmate first, then normal moves) -----
+function aiMove(){
+ if(gameOver) return;
+
+ if(onlyKingsLeft()){
+   statusEl.textContent="🤝 DRAW! ONLY KINGS LEFT";
+   gameOver=true;
+   return;
+ }
+
+ let allMoves=[];
+ for(let r=0;r<8;r++){
+  for(let c=0;c<8;c++){
+   const p=board[r][c];
+   if(p!="."&&p===p.toLowerCase()){
+    let ms=getMoves(r,c);
+    for(let m of ms) allMoves.push([r,c,m[0],m[1]]);
+   }
+  }
+ }
+
+ if(allMoves.length==0){
+   statusEl.textContent="✅ DRAW!";
+   return;
+ }
+
+ let checkmateMove=null;
+ for(let move of allMoves){
+  let [fr,fc,tr,tc]=move;
+  let temp=board[tr][tc];
+  board[tr][tc]=board[fr][fc];
+  board[fr][fc]=".";
+  if(isCheckmate(true)){
+    checkmateMove=move;
+  }
+  board[fr][fc]=board[tr][tc];
+  board[tr][tc]=temp;
+  if(checkmateMove) break;
+ }
+
+ let choice = checkmateMove ? checkmateMove : allMoves[Math.floor(Math.random()*allMoves.length)];
+
+ board[choice[2]][choice[3]] = board[choice[0]][choice[1]];
+ board[choice[0]][choice[1]] = ".";
+ lastMove={fr:choice[0],fc:choice[1],tr:choice[2],tc:choice[3]};
+
+ // AI promotion
+ if(board[choice[2]][choice[3]]=="p" && choice[2]==7){
+   const options=['q','r','b','n'];
+   board[choice[2]][choice[3]] = options[Math.floor(Math.random()*4)];
+ }
+
+ if(isCheckmate(true)){
+   statusEl.textContent="❌ CHECKMATED! AI WINS";
+   gameOver=true;
+ }else{
+   turn="white";
+ }
+
+ draw();
+}
+
+draw();
+</script>
+</body>
+</html>
